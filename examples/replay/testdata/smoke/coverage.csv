@@ -1,0 +1,2 @@
+dataset,asset,requestedFrom,requestedTo,effectiveFrom,effectiveTo,bars,status,message
+smoke,SMOKE-SYN,2020-01-01,2020-12-31,2020-01-01,2020-12-31,366,complete,

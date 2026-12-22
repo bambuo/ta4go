@@ -1,0 +1,147 @@
+{
+  "artifactSchemaVersion": "elliott-research-run/1",
+  "revision": "e24e850aaefd3bece71841f8a4b0c493e2c637da",
+  "worktree": "dirty",
+  "recipe": {
+    "name": "smoke",
+    "source": null,
+    "recipeFile": null,
+    "definition": null
+  },
+  "status": "complete",
+  "trace": {
+    "mode": "real",
+    "block": null,
+    "member": null
+  },
+  "identity": {
+    "fingerprint": "30ed19440090bc2ce613232c5c806242ed19f4f7ae9d536e25675ac3d6d1ec26"
+  },
+  "numericContext": {
+    "numFactory": "org.ta4j.core.num.DecimalNumFactory"
+  },
+  "configuration": {
+    "partitions": [
+      {
+        "name": "calibration",
+        "start": "2020-01-01",
+        "end": "2020-06-30"
+      },
+      {
+        "name": "validation",
+        "start": "2020-07-01",
+        "end": "2020-09-30"
+      },
+      {
+        "name": "holdout",
+        "start": "2020-10-01",
+        "end": "2020-12-31"
+      }
+    ],
+    "forbiddenCalibrationStart": "2024-01-01",
+    "detector": {
+      "name": "fractal-w5",
+      "factory": "fractal",
+      "params": [
+        5
+      ]
+    },
+    "robustnessDetectors": [
+      {
+        "name": "fractal-w3",
+        "factory": "fractal",
+        "params": [
+          3
+        ]
+      },
+      {
+        "name": "fractal-w5",
+        "factory": "fractal",
+        "params": [
+          5
+        ]
+      }
+    ],
+    "activeRules": [
+      "wave2-origin",
+      "wave3-not-shortest",
+      "wave4-nonoverlap",
+      "wave5-divergence"
+    ],
+    "momentum": {
+      "type": "RSI",
+      "barCount": 14
+    },
+    "competingModes": [
+      "3+3",
+      "5+5",
+      "change-point-baseline"
+    ],
+    "null": {
+      "blockLengths": [
+        20
+      ],
+      "ensembleSize": 8,
+      "seed": 5252026
+    },
+    "outcomes": {
+      "horizons": [
+        5,
+        20,
+        60
+      ],
+      "structuralMode": "all-rules",
+      "invalidation": "origin-pivot",
+      "momentumBars": 20
+    }
+  },
+  "datasets": [
+    {
+      "id": "smoke",
+      "asset": "SMOKE-SYN",
+      "source": {
+        "kind": "synthetic",
+        "description": "deterministic StrictMath sine mix, 366 daily bars"
+      },
+      "status": "complete",
+      "message": "",
+      "requested": {
+        "from": "2020-01-01",
+        "to": "2020-12-31"
+      },
+      "effective": {
+        "from": "2020-01-01",
+        "to": "2020-12-31"
+      },
+      "bars": 366,
+      "priceBars": {
+        "path": "bars/smoke.csv",
+        "sha256": "2c7d67bbf3f0edd6faf74c0b68798d0a766381fc8823e05d0aec4465766f1e2a",
+        "rows": 366
+      },
+      "coverage": {
+        "status": "complete",
+        "message": ""
+      },
+      "report": "reports/smoke.json",
+      "traces": [
+        "traces/smoke-real.jsonl"
+      ],
+      "traceSha256": {
+        "traces/smoke-real.jsonl": "e69e7ea9c8217f89d63949fa98baf14f23fdb925582ce30234c9d8fa61683938"
+      }
+    }
+  ],
+  "outcomes": {
+    "schema": "ta4j-elliott-research-events/1",
+    "events": "events.jsonl",
+    "outcomes": "outcomes.csv",
+    "summary": "outcomes-summary.csv",
+    "records": {
+      "events": 41,
+      "outcomes": 123,
+      "summary": 12
+    }
+  },
+  "comparisonsSha256": "28b4922d1eecb7a44b51d8e2a305dd02d5882c78a14157560325ee4d7f41c01d"
+}
