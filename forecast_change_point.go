@@ -23,18 +23,42 @@ func (f changePointFrame) size() int       { return len(f.logProbabilities) }
 
 func unavailableChangePointFrame() changePointFrame { return changePointFrame{} }
 
+// changePointShapeLog 缓存仅由运行长度决定的形状相关量：
+// shapes[r] = priorShape + 0.5*r，避免每个观测重复计算 Gamma 与对数函数。
+type changePointShapeLog struct {
+	shape, degreesOfFreedom    float64
+	logShape, logDegrees       float64
+	gammaLog, gammaLogPlusHalf float64
+}
+
+var changePointLogPi = math.Log(math.Pi)
+
 type changePointPosterior struct {
 	maximumRunLength              int
 	logHazard, logSurvival        float64
 	priorMean, priorMeanPrecision float64
 	priorShape, priorScale        float64
+	shapeLogs                     []changePointShapeLog
 }
 
 func newChangePointPosterior(expectedRunLength float64, maximumRunLength int, priorMean, priorMeanPrecision, priorShape, priorScale float64) *changePointPosterior {
 	hazard := 1 / expectedRunLength
+	shapeLogs := make([]changePointShapeLog, maximumRunLength+1)
+	shape := priorShape
+	for runLength := range shapeLogs {
+		degreesOfFreedom := elliottStrictMul(2, shape)
+		shapeLogs[runLength] = changePointShapeLog{
+			shape: shape, degreesOfFreedom: degreesOfFreedom,
+			logShape: math.Log(shape), logDegrees: math.Log(degreesOfFreedom),
+			gammaLog:         forecastGammaLog(elliottStrictMul(degreesOfFreedom, 0.5)),
+			gammaLogPlusHalf: forecastGammaLog(elliottStrictMul(degreesOfFreedom+1, 0.5)),
+		}
+		shape = shape + 0.5
+	}
 	return &changePointPosterior{
 		maximumRunLength: maximumRunLength, logHazard: math.Log(hazard), logSurvival: math.Log1p(-hazard),
 		priorMean: priorMean, priorMeanPrecision: priorMeanPrecision, priorShape: priorShape, priorScale: priorScale,
+		shapeLogs: shapeLogs,
 	}
 }
 
@@ -80,6 +104,26 @@ func changePointStudentTLogDensity(observation, mean, precision, shape, scale fl
 	return forecastGammaLog(elliottStrictMul(dfPlusOne, 0.5)) -
 		forecastGammaLog(elliottStrictMul(degreesOfFreedom, 0.5)) -
 		elliottStrictMul(0.5, math.Log(degreesOfFreedom)+math.Log(math.Pi)+logPredictiveScaleSquared) -
+		elliottStrictMul(elliottStrictMul(0.5, dfPlusOne), logKernel)
+}
+
+// changePointStudentTLogDensityCached 使用按运行长度缓存好的形状量，
+// 与 changePointStudentTLogDensity 的运算顺序一致。
+func changePointStudentTLogDensityCached(observation, mean, precision, scale float64, logs changePointShapeLog) float64 {
+	degreesOfFreedom := logs.degreesOfFreedom
+	logPredictiveScaleSquared := math.Log(scale) + math.Log(precision+1) - logs.logShape - math.Log(precision)
+	if !finite64(degreesOfFreedom) || degreesOfFreedom <= 0 || !finite64(logPredictiveScaleSquared) {
+		return math.NaN()
+	}
+	logDifference := changePointLogAbsoluteDifference(observation, mean)
+	logRatio := math.Inf(-1)
+	if !math.IsInf(logDifference, -1) {
+		logRatio = elliottStrictMul(2, logDifference) - logs.logDegrees - logPredictiveScaleSquared
+	}
+	logKernel := changePointLogOnePlusExp(logRatio)
+	dfPlusOne := degreesOfFreedom + 1
+	return logs.gammaLogPlusHalf - logs.gammaLog -
+		elliottStrictMul(0.5, logs.logDegrees+changePointLogPi+logPredictiveScaleSquared) -
 		elliottStrictMul(elliottStrictMul(0.5, dfPlusOne), logKernel)
 }
 
@@ -130,6 +174,34 @@ func changePointLogSum(values []float64) float64 {
 	return maximum + math.Log(total)
 }
 
+// changePointLogWeightZero 以 log-sum-exp 汇总新运行长度 0 的权重，
+// 替代逐分量串行 logAdd，避免长链依赖并保持相同数学语义。
+func changePointLogWeightZero(previous changePointFrame, logPredictives []float64, logHazard float64) float64 {
+	maximum := math.Inf(-1)
+	any := false
+	for i, logPredictive := range logPredictives {
+		if !finite64(logPredictive) {
+			continue
+		}
+		value := previous.logProbabilities[i] + logPredictive + logHazard
+		if value > maximum {
+			maximum = value
+		}
+		any = true
+	}
+	if !any {
+		return math.Inf(-1)
+	}
+	total := 0.0
+	for i, logPredictive := range logPredictives {
+		if !finite64(logPredictive) {
+			continue
+		}
+		total += math.Exp(previous.logProbabilities[i] + logPredictive + logHazard - maximum)
+	}
+	return maximum + math.Log(total)
+}
+
 func (p *changePointPosterior) advance(previous changePointFrame, observation float64) changePointFrame {
 	resultSize := previous.size() + 1
 	if previous.size() > p.maximumRunLength {
@@ -141,19 +213,7 @@ func (p *changePointPosterior) advance(previous changePointFrame, observation fl
 		logWeights[i] = math.Inf(-1)
 	}
 	means[0], precisions[0], shapes[0], scales[0] = p.priorMean, p.priorMeanPrecision, p.priorShape, p.priorScale
-	for runLength := range previous.size() {
-		logPredictive := changePointStudentTLogDensity(observation, previous.means[runLength], previous.precisions[runLength], previous.shapes[runLength], previous.scales[runLength])
-		if !finite64(logPredictive) {
-			continue
-		}
-		previousWeight := previous.logProbabilities[runLength] + logPredictive
-		logWeights[0] = changePointLogAdd(logWeights[0], previousWeight+p.logHazard)
-		grown := runLength + 1
-		if grown < resultSize {
-			logWeights[grown] = previousWeight + p.logSurvival
-			changePointUpdateComponent(observation, previous.means[runLength], previous.precisions[runLength], previous.shapes[runLength], previous.scales[runLength], grown, means, precisions, shapes, scales)
-		}
-	}
+	changePointAdvanceRows(p, previous, observation, logWeights, means, precisions, shapes, scales)
 	logEvidence := changePointLogSum(logWeights)
 	if !finite64(logEvidence) {
 		return unavailableChangePointFrame()

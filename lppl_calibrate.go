@@ -13,10 +13,7 @@ func lpplPredict(logPrices []float64, point [3]float64, profile LPPLCalibrationP
 		return lpplModel{predicted: make([]float64, len(logPrices))}
 	}
 	predicted := make([]float64, len(logPrices))
-	for i := range predicted {
-		basis, _ := lpplBasis(point[0], point[1], point[2], float64(i))
-		predicted[i] = seed.A*basis[0] + seed.B*basis[1] + seed.C1*basis[2] + seed.C2*basis[3]
-	}
+	lpplFillPrediction(len(logPrices), point[0], point[1], point[2], seed.A, seed.B, seed.C1, seed.C2, predicted)
 	return lpplModel{predicted: predicted, finite: true}
 }
 func lpplSSR(values []float64) float64 {
@@ -104,33 +101,32 @@ func CalibrateLPPLFit(logPrices []float64, evaluation float64, profile LPPLCalib
 	}
 	lambda := 1e-3
 	for range profile.MaxEvaluations {
-		jac := [][3]float64{}
-		for i := range window {
-			jp := [3]float64{}
-			for p := range 3 {
-				delta := 1e-5
-				if p == 0 {
-					delta = math.Max(1e-3, math.Abs(point[0])*1e-5)
-				} else if p == 2 {
-					delta = 1e-4
-				}
-				forward := point
-				backward := point
-				forward[p] += delta
-				backward[p] -= delta
-				forward = lpplClampPoint(forward, window, profile)
-				backward = lpplClampPoint(backward, window, profile)
-				fm := lpplPredict(logPrices, forward, profile)
-				bm := lpplPredict(logPrices, backward, profile)
-				denom := forward[p] - backward[p]
-				if math.Abs(denom) < 1e-9 {
-					denom = delta
-				}
-				if fm.finite && bm.finite {
-					jp[p] = (fm.predicted[i] - bm.predicted[i]) / denom
+		jac := make([][3]float64, window)
+		// 前向与后向扰动点只依赖参数 p，提到窗口循环外，避免重复建模。
+		for p := range 3 {
+			delta := 1e-5
+			if p == 0 {
+				delta = math.Max(1e-3, math.Abs(point[0])*1e-5)
+			} else if p == 2 {
+				delta = 1e-4
+			}
+			forward := point
+			backward := point
+			forward[p] += delta
+			backward[p] -= delta
+			forward = lpplClampPoint(forward, window, profile)
+			backward = lpplClampPoint(backward, window, profile)
+			fm := lpplPredict(logPrices, forward, profile)
+			bm := lpplPredict(logPrices, backward, profile)
+			denom := forward[p] - backward[p]
+			if math.Abs(denom) < 1e-9 {
+				denom = delta
+			}
+			if fm.finite && bm.finite {
+				for i := range window {
+					jac[i][p] = (fm.predicted[i] - bm.predicted[i]) / denom
 				}
 			}
-			jac = append(jac, jp)
 		}
 		var normal [3][3]float64
 		var rhs [3]float64

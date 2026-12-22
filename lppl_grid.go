@@ -25,28 +25,23 @@ func solveLPPLLinear(logPrices []float64, criticalTime, m, omega float64, profil
 		m < profile.MinM || m > profile.MaxM || omega < profile.MinOmega || omega > profile.MaxOmega {
 		return LPPLSeed{}, false
 	}
-	matrix := make([][]float64, window)
+	matrix := make([]float64, window*4)
 	rhs := make([]float64, window)
-	for i := range window {
-		basis, ok := lpplBasis(criticalTime, m, omega, float64(i))
-		if !ok {
-			return LPPLSeed{}, false
-		}
-		matrix[i], rhs[i] = basis, logPrices[i]
-	}
+	lpplFillBasis(window, criticalTime, m, omega, matrix)
+	copy(rhs, logPrices)
+	v := make([]float64, window)
 	// Householder 反射得到上三角矩阵，再把同一变换作用于右端项。
 	for k := range 4 {
 		norm := 0.0
 		for i := k; i < window; i++ {
-			norm = math.Hypot(norm, matrix[i][k])
+			norm = math.Hypot(norm, matrix[i*4+k])
 		}
 		if norm <= 1e-9 {
 			return LPPLSeed{}, false
 		}
-		alpha := -math.Copysign(norm, matrix[k][k])
-		v := make([]float64, window)
+		alpha := -math.Copysign(norm, matrix[k*4+k])
 		for i := k; i < window; i++ {
-			v[i] = matrix[i][k]
+			v[i] = matrix[i*4+k]
 		}
 		v[k] -= alpha
 		vv := 0.0
@@ -60,10 +55,10 @@ func solveLPPLLinear(logPrices []float64, criticalTime, m, omega float64, profil
 		for j := k; j < 4; j++ {
 			dot := 0.0
 			for i := k; i < window; i++ {
-				dot += v[i] * matrix[i][j]
+				dot += v[i] * matrix[i*4+j]
 			}
 			for i := k; i < window; i++ {
-				matrix[i][j] -= beta * dot * v[i]
+				matrix[i*4+j] -= beta * dot * v[i]
 			}
 		}
 		dot := 0.0
@@ -78,22 +73,16 @@ func solveLPPLLinear(logPrices []float64, criticalTime, m, omega float64, profil
 	for i := 3; i >= 0; i-- {
 		value := rhs[i]
 		for j := i + 1; j < 4; j++ {
-			value -= matrix[i][j] * coefficients[j]
+			value -= matrix[i*4+j] * coefficients[j]
 		}
-		coefficients[i] = value / matrix[i][i]
+		coefficients[i] = value / matrix[i*4+i]
 		if !finite64(coefficients[i]) {
 			return LPPLSeed{}, false
 		}
 	}
 	predicted := make([]float64, window)
 	// 直接以原始基函数计算预测，避免把 reflector 的尾项带入。
-	for i := range window {
-		basis, _ := lpplBasis(criticalTime, m, omega, float64(i))
-		predicted[i] = 0
-		for j := range 4 {
-			predicted[i] += basis[j] * coefficients[j]
-		}
-	}
+	lpplFillPrediction(window, criticalTime, m, omega, coefficients[0], coefficients[1], coefficients[2], coefficients[3], predicted)
 	mean := 0.0
 	for _, value := range logPrices {
 		mean += value

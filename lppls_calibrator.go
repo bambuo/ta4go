@@ -120,16 +120,14 @@ func SolveLPPLSAt(logPrices []float64, tc, m, omega float64) (LPPLSShortFit, boo
 		return LPPLSShortFit{}, false
 	}
 	w := newLPPLSShortWorkspace(logPrices)
-	power := make([]float64, len(w.times))
-	cos := make([]float64, len(w.times))
-	sin := make([]float64, len(w.times))
-	for i, t := range w.times {
-		logDistance := math.Log(math.Max(math.Abs(tc-t), 1e-9))
-		power[i] = math.Exp(m * logDistance)
-		phase := omega * logDistance
-		cos[i] = math.Cos(phase)
-		sin[i] = math.Sin(phase)
-	}
+	n := len(w.times)
+	logDistance := make([]float64, n)
+	power := make([]float64, n)
+	cos := make([]float64, n)
+	sin := make([]float64, n)
+	lpplsFillLogDistances(w.times, tc, logDistance)
+	lpplsFillPowers(logDistance, m, power)
+	lpplsFillSinCos(logDistance, omega, cos, sin)
 	beta, ok := solveLPPLSNormal(lpplsAccumulate(w.logPrices, power, cos, sin))
 	if !ok {
 		return LPPLSShortFit{}, false
@@ -161,55 +159,61 @@ func LPPLSGridSeeds(logPrices []float64) []LPPLSShortFit {
 	seeds := make([]LPPLSShortFit, 0, 3)
 	logDistance := make([]float64, n)
 	power := make([]float64, n)
-	cos := [12][]float64{}
-	sin := [12][]float64{}
-	omegas := [12]float64{}
-	for i := range cos {
-		cos[i] = make([]float64, n)
-		sin[i] = make([]float64, n)
-		omegas[i] = lpplsMidpoint(1, 50, 12, i)
+	const omegaCount = 12
+	omegas := [omegaCount]float64{}
+	for i := range omegas {
+		omegas[i] = lpplsMidpoint(1, 50, omegaCount, i)
+	}
+	lanes := lpplsSimdLanes()
+	groups := (omegaCount + lanes - 1) / lanes
+	paddedOmegas := make([]float64, lanes)
+	cosGroups := make([][]float64, groups)
+	sinGroups := make([][]float64, groups)
+	for g := range groups {
+		cosGroups[g] = make([]float64, n*lanes)
+		sinGroups[g] = make([]float64, n*lanes)
+	}
+	solutions := make([]lpplsCandidateSolution, lanes)
+	insert := func(candidate LPPLSShortFit) {
+		inserted := false
+		for i := range len(seeds) {
+			if candidate.RSS < seeds[i].RSS {
+				if len(seeds) < 3 {
+					seeds = append(seeds, LPPLSShortFit{})
+				}
+				copy(seeds[i+1:], seeds[i:])
+				seeds[i] = candidate
+				inserted = true
+				break
+			}
+		}
+		if !inserted && len(seeds) < 3 {
+			seeds = append(seeds, candidate)
+		}
 	}
 	for k := range 15 {
 		tc := .8 + (1.2-.8)*float64(k)/14
-		for i, t := range w.times {
-			logDistance[i] = math.Log(math.Max(math.Abs(tc-t), 1e-9))
-		}
-		for oi := range 12 {
-			for i := range n {
-				phase := omegas[oi] * logDistance[i]
-				cos[oi][i] = math.Cos(phase)
-				sin[oi][i] = math.Sin(phase)
+		lpplsFillLogDistances(w.times, tc, logDistance)
+		for g := range groups {
+			valid := min(lanes, omegaCount-g*lanes)
+			for lane := range lanes {
+				paddedOmegas[lane] = omegas[g*lanes+min(lane, valid-1)]
 			}
+			lpplsFillGroupSinCos(logDistance, paddedOmegas, cosGroups[g], sinGroups[g])
 		}
 		for mi := range 8 {
 			m := lpplsMidpoint(0, 2, 8, mi)
-			for i := range n {
-				power[i] = math.Exp(m * logDistance[i])
-			}
-			for oi := range 12 {
-				normal := lpplsAccumulate(w.logPrices, power, cos[oi][:], sin[oi][:])
-				beta, ok := solveLPPLSNormal(normal)
-				if !ok {
-					continue
-				}
-				rss := w.sumSquares - (beta[0]*normal[10] + beta[1]*normal[11] + beta[2]*normal[12] + beta[3]*normal[13])
-				if finite64(rss) {
-					candidate := LPPLSShortFit{tc, m, omegas[oi], beta[0], beta[1], beta[2], beta[3], rss}
-					inserted := false
-					for i := range len(seeds) {
-						if candidate.RSS < seeds[i].RSS {
-							if len(seeds) < 3 {
-								seeds = append(seeds, LPPLSShortFit{})
-							}
-							copy(seeds[i+1:], seeds[i:])
-							seeds[i] = candidate
-							inserted = true
-							break
-						}
+			lpplsFillPowers(logDistance, m, power)
+			for g := range groups {
+				valid := min(lanes, omegaCount-g*lanes)
+				lpplsSolveCandidates(w.logPrices, power, cosGroups[g], sinGroups[g], valid, w.sumSquares, solutions)
+				for lane := 0; lane < valid; lane++ {
+					solution := solutions[lane]
+					if !solution.ok {
+						continue
 					}
-					if !inserted && len(seeds) < 3 {
-						seeds = append(seeds, candidate)
-					}
+					oi := g*lanes + lane
+					insert(LPPLSShortFit{tc, m, omegas[oi], solution.beta[0], solution.beta[1], solution.beta[2], solution.beta[3], solution.rss})
 				}
 			}
 		}
